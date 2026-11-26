@@ -8,6 +8,7 @@ import { makeCommonStyles } from '../styles/common';
 import FormModal from './FormModal';
 import FieldLabel from './FieldLabel';
 import Dropdown from './Dropdown';
+import AnimalSearchSelect from './AnimalSearchSelect';
 import DateTimePickerInput from './DateTimePickerInput';
 import type { Animal, StaffUser } from '../types';
 import { dateToDisplay, toIsoDatetime } from '../utils/dateUtils';
@@ -149,14 +150,10 @@ export default function ConsultationFormModal({
           {preselectedAnimal.nom} ({preselectedAnimal.espece})
         </Text>
       ) : (
-        <Dropdown
-          items={(animals ?? []).map((a) => ({
-            label: `${a.nom} (${a.espece})${a.proprietaire ? ` — ${a.proprietaire.prenom} ${a.proprietaire.nom}` : ''}`,
-            value: a.id,
-          }))}
+        <AnimalSearchSelect
+          animals={animals ?? []}
           value={form.animalId}
           onChange={(v) => setForm({ ...form, animalId: v })}
-          placeholder="Choisir un animal"
         />
       )}
 
