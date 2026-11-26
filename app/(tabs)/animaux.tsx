@@ -17,6 +17,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useCrud } from '../../hooks/useCrud';
 import AppHeader from '../../components/AppHeader';
 import Dropdown from '../../components/Dropdown';
+import OwnerSearchSelect from '../../components/OwnerSearchSelect';
 import ConfirmModal from '../../components/ConfirmModal';
 import FormModal from '../../components/FormModal';
 import FieldLabel from '../../components/FieldLabel';
@@ -35,12 +36,20 @@ type FormData = {
   dateNaissance: string;
   remarques: string;
   proprietaireId: string;
+  // Propriétaire — uniquement à la création, en clinique (cf. OwnerSearchSelect) : soit un propriétaire
+  // existant est choisi (proprietaireId ci-dessus), soit un nouveau est décrit par ces 3 champs.
+  ownerQuery: string;
+  ownerPrenom: string;
+  ownerEmail: string;
 };
 
-const EMPTY_FORM: FormData = { nom: '', espece: '', race: '', dateNaissance: '', remarques: '', proprietaireId: '' };
+const EMPTY_FORM: FormData = {
+  nom: '', espece: '', race: '', dateNaissance: '', remarques: '', proprietaireId: '',
+  ownerQuery: '', ownerPrenom: '', ownerEmail: '',
+};
 
 export default function AnimauxScreen() {
-  const { isClient, canWrite } = useAuth();
+  const { user, isClient, canWrite } = useAuth();
   const { colors } = useTheme();
   const { listPadding, isMobile } = useBreakpoint();
   const [owners, setOwners] = useState<Owner[]>([]);
@@ -48,6 +57,9 @@ export default function AnimauxScreen() {
   const [detailAnimal, setDetailAnimal] = useState<Animal | null>(null);
   const [detailConsultations, setDetailConsultations] = useState<any[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  // En clinique, un animal créé sans propriétaire serait anormal (contrairement au refuge où c'est l'état
+  // normal) : le champ propriétaire devient obligatoire à la création dans ce contexte.
+  const isClinique = user?.clinicType === 'clinique';
 
   const fetchAll = useCallback(async () => {
     const [a, o] = await Promise.all([animalsApi.list(), ownersApi.list()]);
@@ -76,19 +88,33 @@ export default function AnimauxScreen() {
     handleDelete,
   } = useCrud<Animal, FormData>({
     fetchAll,
-    createItem: animalsApi.create,
+    // Nouveau propriétaire (__newOwner) → délègue à POST /api/owners (dédoublonnage par email, animal
+    // imbriqué, cf. OwnerApiController::create) ; sinon création d'animal classique.
+    createItem: async (payload: any) => {
+      if (payload.__newOwner) {
+        const { __newOwner, ...animal } = payload;
+        const owner = await ownersApi.create({ ...__newOwner, animal });
+        return owner.animal;
+      }
+      return animalsApi.create(payload);
+    },
     updateItem: animalsApi.update,
     deleteItem: animalsApi.delete,
     emptyForm: EMPTY_FORM,
     // Convertit les données du formulaire en payload pour l'API. Les champs optionnels sont envoyés à null si vides, et la date est convertie au format ISO attendu par le backend.
-    toPayload: (f) => ({
-      nom: f.nom,
-      espece: f.espece,
-      race: f.race || null,
-      dateNaissance: f.dateNaissance ? toIsoDate(f.dateNaissance) : null,
-      remarques: f.remarques || null,
-      proprietaireId: f.proprietaireId || null,
-    }),
+    toPayload: (f) => {
+      const animalFields = {
+        nom: f.nom,
+        espece: f.espece,
+        race: f.race || null,
+        dateNaissance: f.dateNaissance ? toIsoDate(f.dateNaissance) : null,
+        remarques: f.remarques || null,
+      };
+      if (!editTarget && isClinique && !f.proprietaireId && f.ownerQuery && f.ownerPrenom && f.ownerEmail) {
+        return { ...animalFields, __newOwner: { nom: f.ownerQuery, prenom: f.ownerPrenom, email: f.ownerEmail } };
+      }
+      return { ...animalFields, proprietaireId: f.proprietaireId || null };
+    },
     // Convertit un animal en données de formulaire. Les champs optionnels sont convertis en chaîne vide si null pour l'affichage, et la date est convertie au format local pour l'affichage.
     itemToForm: (a) => ({
       nom: a.nom,
@@ -97,9 +123,21 @@ export default function AnimauxScreen() {
       dateNaissance: a.dateNaissance ? toDisplayDate(a.dateNaissance) : '',
       remarques: a.remarques ?? '',
       proprietaireId: a.proprietaire?.id ?? '',
+      ownerQuery: '', ownerPrenom: '', ownerEmail: '',
     }),
-    // Valide les données du formulaire avant l'envoi. Vérifie que les champs obligatoires sont remplis.
-    validate: (f) => (!f.nom || !f.espece) ? "Le nom et l'espèce sont obligatoires." : null,
+    // Valide les données du formulaire avant l'envoi. En clinique, à la création, le propriétaire est
+    // obligatoire (un animal orphelin n'a de sens qu'en refuge/association).
+    validate: (f) => {
+      if (!f.nom || !f.espece) return "Le nom et l'espèce sont obligatoires.";
+      if (!editTarget && isClinique) {
+        const hasExisting = !!f.proprietaireId;
+        const hasNew = !!f.ownerQuery && !!f.ownerPrenom && !!f.ownerEmail;
+        if (!hasExisting && !hasNew) {
+          return 'Le propriétaire est obligatoire : sélectionnez-le, ou renseignez nom, prénom et email pour en créer un nouveau.';
+        }
+      }
+      return null;
+    },
     labels: {
       created: 'Animal créé avec succès',
       updated: 'Animal modifié avec succès',
@@ -261,16 +299,32 @@ export default function AnimauxScreen() {
           dateOnly
         />
 
-        <FieldLabel>Propriétaire</FieldLabel>
-        <Dropdown
-          items={[
-            { label: '— Aucun —', value: '' },
-            ...owners.map((o) => ({ label: `${o.prenom} ${o.nom}`, value: o.id })),
-          ]}
-          value={form.proprietaireId}
-          onChange={(v) => setForm({ ...form, proprietaireId: v })}
-          placeholder="Choisir un propriétaire"
-        />
+        {/* Propriétaire. En édition : dropdown inchangé (adoption en refuge / correction du propriétaire).
+            À la création en clinique : recherche + création à la volée, obligatoire (cf. OwnerSearchSelect).
+            À la création en refuge/association : pas de champ, un animal sans propriétaire est l'état normal. */}
+        {editTarget ? (
+          <>
+            <FieldLabel>Propriétaire</FieldLabel>
+            <Dropdown
+              items={[
+                { label: '— Aucun —', value: '' },
+                ...owners.map((o) => ({ label: `${o.prenom} ${o.nom}`, value: o.id })),
+              ]}
+              value={form.proprietaireId}
+              onChange={(v) => setForm({ ...form, proprietaireId: v })}
+              placeholder="Choisir un propriétaire"
+            />
+          </>
+        ) : isClinique ? (
+          <>
+            <FieldLabel required>Propriétaire</FieldLabel>
+            <OwnerSearchSelect
+              owners={owners}
+              value={{ proprietaireId: form.proprietaireId, query: form.ownerQuery, prenom: form.ownerPrenom, email: form.ownerEmail }}
+              onChange={(patch) => setForm({ ...form, ...patch })}
+            />
+          </>
+        ) : null}
 
         <FieldLabel>Remarques</FieldLabel>
         <TextInput

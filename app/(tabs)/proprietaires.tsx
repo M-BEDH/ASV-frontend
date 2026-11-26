@@ -20,9 +20,12 @@ type FormData = {
   adresse: string;
   telephone: string;
   email: string;
+  // Animal saisi en même temps que le propriétaire — uniquement à la création, en clinique (pas en refuge/association)
+  animalNom: string;
+  animalEspece: string;
 };
 
-const EMPTY_FORM: FormData = { nom: '', prenom: '', adresse: '', telephone: '', email: '' };
+const EMPTY_FORM: FormData = { nom: '', prenom: '', adresse: '', telephone: '', email: '', animalNom: '', animalEspece: '' };
 
 
 export default function ProprietairesScreen() {
@@ -30,6 +33,10 @@ export default function ProprietairesScreen() {
   const { colors } = useTheme();
   const { listPadding, isMobile } = useBreakpoint();
   const [search, setSearch] = useState('');
+  // En clinique, on saisit le 1er animal du propriétaire dans le même formulaire (plus de dropdown
+  // propriétaire à la création d'un animal). En refuge/association, l'Owner n'est jamais rattaché à la
+  // structure : ce parcours combiné ne s'applique pas, le formulaire reste inchangé.
+  const isClinique = user?.clinicType === 'clinique';
 
   const {
     items: owners,
@@ -57,23 +64,36 @@ export default function ProprietairesScreen() {
     deleteItem: ownersApi.delete,
     emptyForm: EMPTY_FORM,
     // Convertit les données du formulaire en payload pour l'API. Les champs optionnels sont envoyés à null si vides.
+    // À la création en clinique, l'animal saisi est imbriqué dans le payload (cf. OwnerApiController::create).
     toPayload: (f) => ({
       nom: f.nom,
       prenom: f.prenom,
       adresse: f.adresse || null,
       telephone: f.telephone || null,
       email: f.email,
+      ...(!editTarget && isClinique && f.animalNom && f.animalEspece
+        ? { animal: { nom: f.animalNom, espece: f.animalEspece } }
+        : {}),
     }),
     // Convertit un propriétaire en données de formulaire. Les champs optionnels sont convertis en chaîne vide si null pour l'affichage.
+    // Les champs animal ne sont jamais pré-remplis : l'animal ne se saisit qu'à la création du propriétaire.
     itemToForm: (o) => ({
       nom: o.nom,
       prenom: o.prenom,
       adresse: o.adresse ?? '',
       telephone: o.telephone ?? '',
       email: o.email,
+      animalNom: '',
+      animalEspece: '',
     }),
-    // Valide les données du formulaire avant l'envoi. Vérifie que les champs obligatoires sont remplis.
-    validate: (f) => (!f.nom || !f.prenom || !f.email ? 'Le nom, le prénom et l\'email sont obligatoires.' : null),
+    // Valide les données du formulaire avant l'envoi. En clinique, à la création, le nom et l'espèce du 1er animal sont aussi obligatoires.
+    validate: (f) => {
+      if (!f.nom || !f.prenom || !f.email) return 'Le nom, le prénom et l\'email sont obligatoires.';
+      if (!editTarget && isClinique && (!f.animalNom || !f.animalEspece)) {
+        return "Le nom et l'espèce de l'animal sont obligatoires.";
+      }
+      return null;
+    },
     labels: {
       created: 'Propriétaire créé avec succès',
       updated: 'Propriétaire modifié avec succès',
@@ -229,6 +249,33 @@ export default function ProprietairesScreen() {
           placeholderTextColor={colors.textMuted}
           accessibilityLabel="Adresse"
         />
+
+        {/* Animal — uniquement à la création, en clinique (refuge/association : l'Owner n'a jamais d'animal rattaché à ce stade) */}
+        {!editTarget && isClinique && (
+          <>
+            <Text style={styles.sectionTitle}>Animal</Text>
+
+            <FieldLabel required>Nom de l'animal</FieldLabel>
+            <TextInput
+              style={styles.input}
+              value={form.animalNom}
+              onChangeText={(v) => setForm({ ...form, animalNom: v })}
+              placeholder="Nom de l'animal"
+              placeholderTextColor={colors.textMuted}
+              accessibilityLabel="Nom de l'animal (requis)"
+            />
+
+            <FieldLabel required>Espèce</FieldLabel>
+            <TextInput
+              style={styles.input}
+              value={form.animalEspece}
+              onChangeText={(v) => setForm({ ...form, animalEspece: v })}
+              placeholder="Espèce"
+              placeholderTextColor={colors.textMuted}
+              accessibilityLabel="Espèce de l'animal (requis)"
+            />
+          </>
+        )}
       </FormModal>
     </View>
   );
@@ -240,5 +287,10 @@ function makeStyles(colors: any, isMobile: boolean) {
     cardLeft: { flex: 1, gap: 4 },
     cardRow: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap'},
     cardInfo: { fontSize: 13, color: colors.textSecondary, width: '100%' },
+    sectionTitle: {
+      fontSize: 14, fontWeight: '700', color: colors.textPrimary,
+      marginTop: 20, marginBottom: 4, paddingTop: 12,
+      borderTopWidth: 1, borderTopColor: colors.border,
+    },
   });
 }
