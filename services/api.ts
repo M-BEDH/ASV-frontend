@@ -136,7 +136,7 @@ export const ownersApi = {
 export const usersApi = {
   list: () => request<any[]>('/api/users'),
   create: (data: { name: string; email: string; role: string }) => request<any>('/api/users', { method: 'POST', body: JSON.stringify(data) }),
-  updateRole: (id: string, role: string) => request<any>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify({ role }) }),
+  update: (id: string, data: { name?: string; email?: string; role?: string }) => request<any>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   delete: (id: string) => request<void>(`/api/users/${id}`, { method: 'DELETE' }),
 };
 

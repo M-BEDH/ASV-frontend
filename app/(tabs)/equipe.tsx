@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { View, Text, ScrollView, StyleSheet, TouchableOpacity, ActivityIndicator, TextInput } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
-import { useToast } from '../../context/ToastContext';
 import { useBreakpoint } from '../../hooks/use-breakpoint';
 import { useAuth } from '../../context/AuthContext';
+import { useCrud } from '../../hooks/useCrud';
 import { usersApi } from '../../services/api';
 import AppHeader from '../../components/AppHeader';
 import Dropdown from '../../components/Dropdown';
@@ -24,66 +24,47 @@ const EMPTY_FORM: FormData = { name: '', email: '', role: '' };
 
 export default function EquipeScreen() {
   const { colors } = useTheme();
-  const { showToast } = useToast();
   const { isResponsable } = useAuth();
   const { listPadding, isMobile } = useBreakpoint();
-  const [users, setUsers] = useState<StaffUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [form, setForm] = useState<FormData>(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [confirm, setConfirm] = useState<{ user: StaffUser } | null>(null);
 
-  useEffect(() => { loadUsers(); }, []);
+  // Le responsable et les clients n'apparaissent pas dans "Mon équipe" (le responsable se gère ailleurs, un client n'est pas du staff)
+  const fetchAll = useCallback(
+    async () => (await usersApi.list()).filter((u: StaffUser) => u.role !== 'responsable' && u.role !== 'client'),
+    []
+  );
 
-  const loadUsers = async () => {
-    try {
-      const data = await usersApi.list();
-      setUsers(data.filter((u: StaffUser) => u.role !== 'responsable' && u.role !== 'client'));
-    } catch {
-      showToast("Impossible de charger l'équipe.", 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCreate = async () => {
-    if (!form.name || !form.email || !form.role) {
-      setError('Tous les champs sont obligatoires.');
-      return;
-    }
-    setSaving(true);
-    setError('');
-    try {
-      const newUser = await usersApi.create(form);
-      setUsers(prev => [...prev, newUser]);
-      setModalVisible(false);
-      setForm(EMPTY_FORM);
-      showToast('Collaborateur ajouté.', 'success');
-    } catch (e: any) {
-      setError(e.message || "Erreur lors de l'ajout.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDelete = (user: StaffUser) => {
-    setConfirm({ user });
-  };
-
-  const confirmDelete = async () => {
-    if (!confirm) return;
-    const user = confirm.user;
-    setConfirm(null);
-    try {
-      await usersApi.delete(user.id);
-      setUsers(prev => prev.filter(u => u.id !== user.id));
-      showToast('Compte anonymisé.', 'success');
-    } catch (e: any) {
-      showToast(e.message || 'Erreur lors de la suppression.', 'error');
-    }
-  };
+  const {
+    items: users,
+    loading,
+    modalVisible,
+    setModalVisible,
+    editTarget,
+    form,
+    setForm,
+    saving,
+    error,
+    confirm,
+    hideConfirm,
+    openCreate,
+    openEdit,
+    handleSave,
+    handleDelete,
+  } = useCrud<StaffUser, FormData>({
+    fetchAll,
+    createItem: usersApi.create,
+    updateItem: usersApi.update,
+    deleteItem: usersApi.delete,
+    emptyForm: EMPTY_FORM,
+    toPayload: (f) => ({ name: f.name, email: f.email, role: f.role }),
+    itemToForm: (u) => ({ name: u.name, email: u.email, role: u.role }),
+    validate: (f) => (!f.name || !f.email || !f.role ? 'Tous les champs sont obligatoires.' : null),
+    labels: {
+      created: 'Collaborateur ajouté.',
+      updated: 'Collaborateur modifié.',
+      deleted: 'Compte anonymisé.',
+      deleteMessage: (u) => `Êtes-vous sûr de vouloir supprimer le compte de ${u.name} ? Il sera anonymisé.`,
+    },
+  });
 
   const styles = makeStyles(colors, isMobile);
 
@@ -92,7 +73,7 @@ export default function EquipeScreen() {
       <AppHeader
         title="Mon équipe"
         right={isResponsable ? (
-          <TouchableOpacity style={styles.addBtn} onPress={() => { setForm(EMPTY_FORM); setError(''); setModalVisible(true); }}>
+          <TouchableOpacity style={styles.addBtn} onPress={() => openCreate()}>
             <Text style={styles.addBtnText}>+ Ajouter</Text>
           </TouchableOpacity>
         ) : undefined}
@@ -111,15 +92,20 @@ export default function EquipeScreen() {
               <View style={styles.cardLeft}>
                 <Text style={styles.cardTitle}>{item.name}</Text>
                 <Text style={styles.cardInfo}>{item.email}</Text>
-                <Text style={[styles.cardInfo, !(item as any).password && styles.pendingBadge]}>
+                <Text style={[styles.cardInfo, item.pending && styles.pendingBadge]}>
                   {item.role}{item.pending ? ' · en attente' : ''}
                 </Text>
               </View>
-              <View style={styles.cardActions}>
-                <TouchableOpacity style={styles.deleteBtn} onPress={() => handleDelete(item)} accessibilityRole="button" accessibilityLabel="Supprimer le membre">
-                  <Text style={styles.deleteBtnText}>🗑️</Text>
-                </TouchableOpacity>
-              </View>
+              {isResponsable && (
+                <View style={styles.cardActions}>
+                  <TouchableOpacity onPress={() => openEdit(item)} style={styles.editBtn} accessibilityRole="button" accessibilityLabel="Modifier le membre">
+                    <Text style={styles.editBtnText}>✏️</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => handleDelete(item)} style={styles.deleteBtn} accessibilityRole="button" accessibilityLabel="Supprimer le membre">
+                    <Text style={styles.deleteBtnText}>🗑️</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
           ))
         )}
@@ -127,19 +113,19 @@ export default function EquipeScreen() {
 
       <ConfirmModal
         visible={!!confirm}
-        title="Supprimer le collaborateur"
-        message={confirm ? `Êtes-vous sûr de vouloir supprimer le compte de ${confirm.user.name} ? Il sera anonymisé.` : ''}
+        title={confirm?.title ?? ''}
+        message={confirm?.message ?? ''}
+        destructive={confirm?.destructive ?? false}
         confirmLabel="Supprimer"
-        destructive
-        onConfirm={confirmDelete}
-        onCancel={() => setConfirm(null)}
+        onConfirm={confirm?.onConfirm ?? (() => {})}
+        onCancel={hideConfirm}
       />
 
       <FormModal
         visible={modalVisible}
-        title="Ajouter un collaborateur"
+        title={editTarget ? 'Modifier le collaborateur' : 'Ajouter un collaborateur'}
         onClose={() => setModalVisible(false)}
-        onSave={handleCreate}
+        onSave={handleSave}
         saving={saving}
         error={error}
       >
